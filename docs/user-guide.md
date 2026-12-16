@@ -50,7 +50,7 @@ matfix runs as a long-lived daemon. On startup it:
 - Starts the outbound worker pool.
 - Listens on two sockets:
   - **HTTP API** (default `:8080`) - message send, receive, and ask endpoints for application clients.
-  - **Admin UNIX socket** (default `/run/matfix/admin.sock`) - key management and runtime inspection, accessible only to OS-privileged callers.
+  - **Admin UNIX socket** (default `/run/matfix/admin.sock` on Linux, `/tmp/matfix/admin.sock` on macOS) - key management and runtime inspection, accessible only to OS-privileged callers.
 
 TLS termination is **not** handled by matfix. Place a reverse proxy (nginx, Caddy, etc.) in front of the HTTP API socket.
 
@@ -196,7 +196,7 @@ database:
 # Admin UNIX domain socket
 admin:
   # Filesystem path of the UNIX socket.
-  # Default: "/run/matfix/admin.sock"
+  # Default: "/run/matfix/admin.sock" (Linux) or "/tmp/matfix/admin.sock" (macOS)
   socket_path: /run/matfix/admin.sock
 
 # Outbound retry policy
@@ -774,7 +774,7 @@ matfixctl [--socket <path>] <command>
 
 | Global flag | Default | Description |
 |---|---|---|
-| `--socket` | `/run/matfix/admin.sock` | Path to the admin socket |
+| `--socket` | `/run/matfix/admin.sock` (Linux) / `/tmp/matfix/admin.sock` (macOS) | Path to the admin socket |
 
 ### Keys
 

@@ -1,7 +1,4 @@
-# This workflow will build a golang project
-# For more information see: https://docs.github.com/en/actions/automating-builds-and-tests/building-and-testing-go
-
-name: Build Go binaries
+name: Build & Rolling Release
 
 on:
   push:
@@ -10,186 +7,140 @@ on:
   pull_request:
   workflow_dispatch:
 
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
 jobs:
-  verify:
+  ci:
+    uses: ./.github/workflows/_build.yml
+    with:
+      run_full_matrix: ${{ github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}
+      prerelease_suffix: ${{ github.ref == 'refs/heads/main' && 'nightly' || '' }}
+      artifact_retention_days: 7
+
+  publish-nightly:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: ci
     runs-on: ubuntu-latest
-    steps:
-    - uses: actions/checkout@v6
 
-    - name: Set up Go
-      uses: actions/setup-go@v6
-      with:
-        go-version-file: go.mod
-
-    - name: Check formatting
-      run: |
-        files=$(gofmt -l .)
-        if [ -n "$files" ]; then
-          echo "Files need formatting:"
-          echo "$files"
-          exit 1
-        fi
-
-    - name: Vet
-      run: go vet -v -tags goolm ./...
-
-    - name: Test
-      run: go test -v -tags goolm ./...
-      
-  build:
-    needs: verify
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - goos: linux
-            goarch: amd64
-          - goos: linux
-            goarch: arm64
-          - goos: darwin
-            goarch: amd64
-          - goos: darwin
-            goarch: arm64
-          - goos: windows
-            goarch: amd64
-          - goos: windows
-            goarch: arm64
+    permissions:
+      contents: write
 
     steps:
-    - uses: actions/checkout@v6
-      with:
-        fetch-depth: 0
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
 
-    - name: Set up Go
-      uses: actions/setup-go@v6
-      with:
-        go-version-file: go.mod
+      - name: Download built binaries
+        uses: actions/download-artifact@v8
+        with:
+          pattern: matfix-*
+          merge-multiple: true
+          path: dist
 
-    - name: Set build metadata
-      id: meta
-      shell: bash
-      run: |
-        TAG=$(git describe --tags --abbrev=0 --match "v[0-9]*.[0-9]*.[0-9]*" 2>/dev/null || true)
+      - name: Generate SHA-256 checksums
+        shell: bash
+        run: |
+          cd dist
+          sha256sum matfix-* matfixctl-* > checksums.txt
 
-        if [ -n "$TAG" ]; then
-          VERSION="${TAG#v}"
-        else
-          VERSION="0.0.0"
-        fi
+      - name: Compute nightly metadata
+        id: meta
+        shell: bash
+        run: |
+          TAG=$(git describe --tags --abbrev=0 --match "v[0-9]*.[0-9]*.[0-9]*" 2>/dev/null || true)
+          BASE="${TAG#v}"
+          BASE="${BASE:-0.0.0}"
+          echo "version=${BASE}-nightly.$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
 
-        echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-        echo "commit=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
-        echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+      - name: Update Git Tag Pointer for Rolling Nightly
+        run: |
+          git tag -f nightly "${{ github.sha }}"
+          git push origin nightly --force
 
-    - name: Build
-      shell: bash
-      env:
-        GOOS: ${{ matrix.goos }}
-        GOARCH: ${{ matrix.goarch }}
-      run: |
-        mkdir -p dist
+      - name: Publish Nightly Release Assets
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: nightly
+          name: matfix Nightly
+          body: |
+            Automated rolling build from `main` (`${{ steps.meta.outputs.commit }}`, version `${{ steps.meta.outputs.version }}`).
+          prerelease: true
+          make_latest: false
+          files: dist/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-        EXT=""
-        if [ "$GOOS" = "windows" ]; then
-          EXT=".exe"
-        fi
-
-        LDFLAGS="-X github.com/ilamparithi-in/matfix/internal/version.Version=${{ steps.meta.outputs.version }} \
-        -X github.com/ilamparithi-in/matfix/internal/version.Commit=${{ steps.meta.outputs.commit }} \
-        -X github.com/ilamparithi-in/matfix/internal/version.Date=${{ steps.meta.outputs.date }}"
-
-        go build \
-          -trimpath \
-          -tags goolm \
-          -ldflags "$LDFLAGS" \
-          -o dist/matfix-${GOOS}-${GOARCH}${EXT} \
-          ./cmd/matfix
-
-        go build \
-          -trimpath \
-          -tags goolm \
-          -ldflags "$LDFLAGS" \
-          -o dist/matfixctl-${GOOS}-${GOARCH}${EXT} \
-          ./cmd/matfixctl
-
-    - name: Upload binaries
-      uses: actions/upload-artifact@v7
-      with:
-        name: matfix-${{ matrix.goos }}-${{ matrix.goarch }}
-        path: dist/*
-        if-no-files-found: error
-    
   docker-image-rolling:
-    if: github.ref == 'refs/heads/main'
-    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: ci
     runs-on: ubuntu-latest
 
     permissions:
       contents: read
       packages: write
-    
+
     steps:
-    - uses: actions/checkout@v6
-      with:
-        fetch-depth: 0
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
 
-    - name: Set build metadata
-      id: bmeta
-      shell: bash
-      run: |
-        TAG=$(git describe --tags --abbrev=0 --match "v[0-9]*.[0-9]*.[0-9]*" 2>/dev/null || true)
+      - name: Set build metadata
+        id: bmeta
+        shell: bash
+        run: |
+          TAG=$(git describe --tags --abbrev=0 --match "v[0-9]*.[0-9]*.[0-9]*" 2>/dev/null || true)
+          BASE="${TAG#v}"
+          BASE="${BASE:-0.0.0}"
+          echo "version=${BASE}-nightly.$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+          echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
 
-        if [ -n "$TAG" ]; then
-          VERSION="${TAG#v}"
-        else
-          VERSION="0.0.0"
-        fi
+      - name: Docker metadata
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: |
+            ghcr.io/${{ github.repository_owner }}/matfix
+            pseudopanda/matfix
+          tags: |
+            type=raw,value=main,enable={{is_default_branch}}
+            type=sha
 
-        echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-        echo "commit=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
-        echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-qemu-action@v4
 
-    - name: Docker metadata
-      id: meta
-      uses: docker/metadata-action@v6
-      with:
-        images: |
-          ghcr.io/${{ github.repository_owner }}/matfix
-          pseudopanda/matfix
-        tags: |
-          type=raw,value=main,enable={{is_default_branch}}
-          type=sha
+      - uses: docker/setup-buildx-action@v4
 
-    - uses: docker/setup-qemu-action@v4
+      - name: Login to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
-    - uses: docker/setup-buildx-action@v4
+      - name: Login to Docker Hub
+        uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-    - name: Login to GHCR
-      uses: docker/login-action@v4
-      with:
-        registry: ghcr.io
-        username: ${{ github.actor }}
-        password: ${{ secrets.GITHUB_TOKEN }}
-
-    - name: Login to Docker Hub
-      uses: docker/login-action@v4
-      with:
-        username: ${{ secrets.DOCKERHUB_USERNAME }}
-        password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-    - name: Build and push
-      uses: docker/build-push-action@v7
-      with:
-        context: .
-        build-args: |
-          VERSION=${{ steps.bmeta.outputs.version }}
-          COMMIT=${{ steps.bmeta.outputs.commit }}
-          DATE=${{ steps.bmeta.outputs.date }}
-        push: true
-        platforms: linux/amd64,linux/arm64
-
-        tags: ${{ steps.meta.outputs.tags }}
-        labels: ${{ steps.meta.outputs.labels }}
-
-    
+      - name: Build and push
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          build-args: |
+            VERSION=${{ steps.bmeta.outputs.version }}
+            COMMIT=${{ steps.bmeta.outputs.commit }}
+            DATE=${{ steps.bmeta.outputs.date }}
+          push: true
+          platforms: linux/amd64,linux/arm64
+          cache-from: type=gha,scope=docker
+          cache-to: type=gha,mode=max,scope=docker
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ilamparithi-in/matfix/internal/config"
 	"github.com/ilamparithi-in/matfix/internal/correlation"
 	"github.com/ilamparithi-in/matfix/internal/version"
 	"github.com/spf13/cobra"
@@ -177,7 +178,7 @@ func main() {
 		SilenceErrors: true,
 	}
 	root.SetVersionTemplate("{{.Name}} {{.Version}}\n")
-	root.PersistentFlags().StringVar(&socketPath, "socket", "/run/matfix/admin.sock",
+	root.PersistentFlags().StringVar(&socketPath, "socket", config.DefaultSocketPath(),
 		"path to the matfix admin UNIX socket")
 
 	root.AddCommand(keysCmd(), accountsCmd(), queueCmd(), subscriptionsCmd(), webhooksCmd())

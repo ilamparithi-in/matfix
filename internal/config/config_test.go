@@ -123,8 +123,8 @@ func TestLoad_Defaults(t *testing.T) {
 	if cfg.Server.BindAddr != ":8080" {
 		t.Errorf("default bind_addr: got %q, want %q", cfg.Server.BindAddr, ":8080")
 	}
-	if cfg.Admin.SocketPath != "/run/matfix/admin.sock" {
-		t.Errorf("default socket_path: got %q, want %q", cfg.Admin.SocketPath, "/run/matfix/admin.sock")
+	if cfg.Admin.SocketPath != config.DefaultSocketPath() {
+		t.Errorf("default socket_path: got %q, want %q", cfg.Admin.SocketPath, config.DefaultSocketPath())
 	}
 	if cfg.Queue.Concurrency != 4 {
 		t.Errorf("default concurrency: got %d, want 4", cfg.Queue.Concurrency)

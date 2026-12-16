@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -105,12 +106,20 @@ func New(cfg Config) *Server {
 // accepting connections. It blocks until the server is stopped or encounters a
 // fatal error (not http.ErrServerClosed).
 func (s *Server) Start() error {
+	if err := os.MkdirAll(filepath.Dir(s.socketPath), 0750); err != nil {
+		return fmt.Errorf("admin: create socket directory: %w", err)
+	}
+
 	// Remove a stale socket from a previous run so net.Listen does not fail.
 	_ = os.Remove(s.socketPath)
 
 	l, err := net.Listen("unix", s.socketPath)
 	if err != nil {
 		return fmt.Errorf("admin: listen on %s: %w", s.socketPath, err)
+	}
+	if err := restrictSocketPermissions(s.socketPath); err != nil {
+		_ = l.Close()
+		return fmt.Errorf("admin: set socket permissions on %s: %w", s.socketPath, err)
 	}
 
 	slog.Info("admin: socket server starting", "path", s.socketPath)

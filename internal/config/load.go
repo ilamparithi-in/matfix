@@ -40,7 +40,7 @@ func defaults() *Config {
 			Path:   "matfix.db",
 		},
 		Admin: AdminConfig{
-			SocketPath: "/run/matfix/admin.sock",
+			SocketPath: DefaultSocketPath(),
 		},
 		RetryPolicy: RetryPolicyConfig{
 			MaxRetries:          5,

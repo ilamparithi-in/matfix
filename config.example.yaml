@@ -32,6 +32,8 @@ database:
 
 # Privileged admin UNIX socket (key management, inspection).
 # Access is controlled by filesystem permissions on the socket file.
+# When omitted, defaults to "/run/matfix/admin.sock" on Linux and
+# "/tmp/matfix/admin.sock" on macOS.
 admin:
   socket_path: "/run/matfix/admin.sock"
 

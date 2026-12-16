@@ -1,0 +1,200 @@
+name: Reusable Verify & Build
+
+on:
+  workflow_call:
+    inputs:
+      run_full_matrix:
+        description: Run macOS verification and build binary artifacts for all target platforms
+        type: boolean
+        required: false
+        default: true
+      version:
+        description: Optional explicit version string (leading 'v' is stripped)
+        type: string
+        required: false
+        default: ""
+      prerelease_suffix:
+        description: Optional prerelease suffix (e.g. 'nightly') appended to latest semver tag
+        type: string
+        required: false
+        default: ""
+      artifact_retention_days:
+        description: Number of days to retain built binary artifacts
+        type: number
+        required: false
+        default: 7
+
+permissions:
+  contents: read
+
+jobs:
+  meta:
+    name: Build metadata
+    if: inputs.run_full_matrix
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.compute.outputs.version }}
+      commit: ${{ steps.compute.outputs.commit }}
+      date: ${{ steps.compute.outputs.date }}
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Compute build metadata
+        id: compute
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          PRERELEASE_SUFFIX: ${{ inputs.prerelease_suffix }}
+        run: |
+          TAG=$(git describe --tags --abbrev=0 --match "v[0-9]*.[0-9]*.[0-9]*" 2>/dev/null || true)
+          BASE="${TAG#v}"
+          BASE="${BASE:-0.0.0}"
+
+          if [ -n "$INPUT_VERSION" ]; then
+            VERSION="${INPUT_VERSION#v}"
+          elif [ -n "$PRERELEASE_SUFFIX" ]; then
+            VERSION="${BASE}-${PRERELEASE_SUFFIX}.$(date -u +%Y%m%d)"
+          elif [ -n "$TAG" ]; then
+            VERSION="$BASE"
+          else
+            VERSION="0.0.0"
+          fi
+
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+          echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
+  verify-linux:
+    name: Verify (Linux)
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Check formatting
+        run: |
+          files=$(gofmt -l .)
+          if [ -n "$files" ]; then
+            echo "Files need formatting:"
+            echo "$files"
+            exit 1
+          fi
+
+      - name: Vet
+        run: go vet -v -tags goolm ./...
+
+      - name: Test
+        run: go test -v -tags goolm ./...
+
+      - name: Cross-compile check
+        if: ${{ !inputs.run_full_matrix }}
+        shell: bash
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          GOOS=darwin GOARCH=arm64 go build -tags goolm ./...
+          GOOS=windows GOARCH=amd64 go build -tags goolm ./...
+
+  verify-macos:
+    name: Verify (macOS)
+    if: inputs.run_full_matrix
+    runs-on: macos-latest
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Vet
+        run: go vet -v -tags goolm ./...
+
+      - name: Test
+        run: go test -v -tags goolm ./...
+
+  build:
+    name: Build (${{ matrix.goos }}/${{ matrix.goarch }})
+    if: inputs.run_full_matrix
+    needs: [verify-linux, verify-macos, meta]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: linux
+            goarch: amd64
+          - goos: linux
+            goarch: arm64
+          - goos: darwin
+            goarch: amd64
+          - goos: darwin
+            goarch: arm64
+          - goos: windows
+            goarch: amd64
+          - goos: windows
+            goarch: arm64
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Build binaries
+        shell: bash
+        env:
+          CGO_ENABLED: "0"
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+        run: |
+          mkdir -p dist
+
+          EXT=""
+          if [ "$GOOS" = "windows" ]; then
+            EXT=".exe"
+          fi
+
+          LDFLAGS="-s -w \
+            -X github.com/ilamparithi-in/matfix/internal/version.Version=${{ needs.meta.outputs.version }} \
+            -X github.com/ilamparithi-in/matfix/internal/version.Commit=${{ needs.meta.outputs.commit }} \
+            -X github.com/ilamparithi-in/matfix/internal/version.Date=${{ needs.meta.outputs.date }}"
+
+          go build \
+            -trimpath \
+            -tags goolm \
+            -ldflags "$LDFLAGS" \
+            -o "dist/matfix-${GOOS}-${GOARCH}${EXT}" \
+            ./cmd/matfix
+
+          go build \
+            -trimpath \
+            -tags goolm \
+            -ldflags "$LDFLAGS" \
+            -o "dist/matfixctl-${GOOS}-${GOARCH}${EXT}" \
+            ./cmd/matfixctl
+
+      - name: Upload binaries
+        uses: actions/upload-artifact@v7
+        with:
+          name: matfix-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/*
+          retention-days: ${{ inputs.artifact_retention_days }}
+          if-no-files-found: error
