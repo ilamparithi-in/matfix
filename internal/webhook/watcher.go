@@ -4,6 +4,8 @@ import (
 	"context"
 	"log/slog"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -104,8 +106,8 @@ func (w *Watcher) run(ctx context.Context) {
 			if !ok {
 				return
 			}
-			// Only react to events on the targeted filename
-			if filepath.Base(event.Name) == w.targetBase {
+			// Only react to events on the targeted filename.
+			if filenamesEqual(filepath.Base(event.Name), w.targetBase) {
 				if event.Has(fsnotify.Write) || event.Has(fsnotify.Create) || event.Has(fsnotify.Rename) {
 					triggerReload()
 				}
@@ -128,4 +130,11 @@ func (w *Watcher) Stop() {
 		}
 	})
 	w.loopWg.Wait()
+}
+
+func filenamesEqual(a, b string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
 }

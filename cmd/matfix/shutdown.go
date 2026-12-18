@@ -21,7 +21,7 @@ const shutdownTimeout = 30 * time.Second
 // shutdown performs an ordered graceful shutdown of all daemon components:
 //
 //  1. Stop the HTTP API server - no new requests accepted after this point.
-//  2. Stop the admin UNIX socket server.
+//  2. Stop the admin socket / named pipe server.
 //  3. Stop the webhook manager and retry worker.
 //  4. Drain the worker pool - wait for in-flight send jobs to finish.
 //  5. Stop all account sync loops and per-account components.

@@ -2,13 +2,7 @@
 
 package config
 
-import (
-	"os"
-	"path/filepath"
-)
-
-// DefaultSocketPath returns the platform-default admin socket path on Windows.
-// TODO(windows): revisit when adding Windows named pipe / ACL support.
+// DefaultSocketPath returns the platform-default admin named pipe path on Windows.
 func DefaultSocketPath() string {
-	return filepath.Join(os.TempDir(), "matfix", "admin.sock")
+	return `\\.\pipe\matfix-admin`
 }

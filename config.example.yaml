@@ -26,14 +26,15 @@ accounts:
   #   recovery_key: ""
 
 # SQLite database used for all persistent state.
+# Relative paths are resolved against the config file directory.
 database:
   driver: "sqlite"
   path: "/data/matfix.db"
 
-# Privileged admin UNIX socket (key management, inspection).
-# Access is controlled by filesystem permissions on the socket file.
-# When omitted, defaults to "/run/matfix/admin.sock" on Linux and
-# "/tmp/matfix/admin.sock" on macOS.
+# Privileged admin IPC endpoint (key management, inspection).
+# Access is controlled by OS-level permissions / ACLs.
+# When omitted, defaults to "/run/matfix/admin.sock" on Linux,
+# "/tmp/matfix/admin.sock" on macOS, and '\\.\pipe\matfix-admin' on Windows.
 admin:
   socket_path: "/run/matfix/admin.sock"
 
@@ -60,6 +61,7 @@ logging:
   level: "info"           # "debug" | "info" | "warn" | "error"
   format: "json"          # "json" | "text"
   redact: true            # Redact sensitive fields (tokens, keys) in log output
+  # file: ""              # Optional log file path (relative to this config file, or absolute); defaults to stderr
 
 # Prometheus metrics and health check endpoints.
 observability:

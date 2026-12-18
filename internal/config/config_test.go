@@ -248,3 +248,50 @@ webhooks:
 		t.Errorf("webhooks.file absolute path preservation: got %q, want %q", cfgAbs.Webhooks.File, absFile)
 	}
 }
+
+func TestLoad_RelativePathsAndLoggingFile(t *testing.T) {
+	dir := t.TempDir()
+	confPath := filepath.Join(dir, "conf", "config.yaml")
+	if err := os.MkdirAll(filepath.Dir(confPath), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(confPath, []byte(`accounts:
+  - id: test
+    homeserver_url: https://matrix.example.com
+    user_id: "@bot:example.com"
+    access_token: token123
+database:
+  path: data/matfix.db
+logging:
+  file: logs/matfix.log
+`), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := config.Load(confPath)
+	if err != nil {
+		t.Fatalf("Load() error: %v", err)
+	}
+	wantDB := filepath.Join(dir, "conf", "data", "matfix.db")
+	if cfg.Database.Path != wantDB {
+		t.Errorf("database.path resolution: got %q, want %q", cfg.Database.Path, wantDB)
+	}
+	wantLog := filepath.Join(dir, "conf", "logs", "matfix.log")
+	if cfg.Logging.File != wantLog {
+		t.Errorf("logging.file resolution: got %q, want %q", cfg.Logging.File, wantLog)
+	}
+
+	// :memory: and file: URIs must be preserved untouched.
+	t.Setenv("MATFIX_DATABASE_PATH", ":memory:")
+	t.Setenv("MATFIX_LOGGING_FILE", filepath.Join(dir, "override.log"))
+	cfgMem, err := config.Load(confPath)
+	if err != nil {
+		t.Fatalf("Load() :memory: error: %v", err)
+	}
+	if cfgMem.Database.Path != ":memory:" {
+		t.Errorf("database.path :memory: got %q, want :memory:", cfgMem.Database.Path)
+	}
+	if cfgMem.Logging.File != filepath.Join(dir, "override.log") {
+		t.Errorf("logging.file env override got %q", cfgMem.Logging.File)
+	}
+}

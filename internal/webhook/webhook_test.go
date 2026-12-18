@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -507,6 +508,9 @@ func TestWebhook_FilePersistence(t *testing.T) {
 }
 
 func TestFileManager_Save_ReadOnlyDirFallback(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX directory mode 0555 does not prevent file creation on Windows")
+	}
 	dir := t.TempDir()
 	rulesFile := filepath.Join(dir, "webhooks.yaml")
 	if err := os.WriteFile(rulesFile, []byte(""), 0644); err != nil {

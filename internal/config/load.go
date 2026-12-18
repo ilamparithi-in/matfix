@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -95,6 +96,9 @@ func applyEnvOverrides(c *Config) {
 	if v, ok := os.LookupEnv("MATFIX_LOGGING_FORMAT"); ok {
 		c.Logging.Format = LogFormat(v)
 	}
+	if v, ok := os.LookupEnv("MATFIX_LOGGING_FILE"); ok {
+		c.Logging.File = v
+	}
 	if v, ok := os.LookupEnv("MATFIX_OBSERVABILITY_METRICS_BIND"); ok {
 		c.Observability.MetricsBind = v
 	}
@@ -107,7 +111,7 @@ func applyEnvOverrides(c *Config) {
 }
 
 // resolvePaths resolves relative file paths in cfg against the directory of configPath.
-// Absolute paths are left unchanged.
+// Absolute paths, SQLite ":memory:", and "file:" URIs are left unchanged.
 func resolvePaths(configPath string, cfg *Config) {
 	configDir := filepath.Dir(configPath)
 	if cfg.Webhooks.File == "" {
@@ -115,5 +119,14 @@ func resolvePaths(configPath string, cfg *Config) {
 	}
 	if !filepath.IsAbs(cfg.Webhooks.File) {
 		cfg.Webhooks.File = filepath.Join(configDir, cfg.Webhooks.File)
+	}
+	if cfg.Database.Path != "" &&
+		cfg.Database.Path != ":memory:" &&
+		!strings.HasPrefix(cfg.Database.Path, "file:") &&
+		!filepath.IsAbs(cfg.Database.Path) {
+		cfg.Database.Path = filepath.Join(configDir, cfg.Database.Path)
+	}
+	if cfg.Logging.File != "" && !filepath.IsAbs(cfg.Logging.File) {
+		cfg.Logging.File = filepath.Join(configDir, cfg.Logging.File)
 	}
 }

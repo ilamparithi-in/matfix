@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"os/signal"
-	"syscall"
 	"time"
 
 	"github.com/ilamparithi-in/matfix/internal/account"
@@ -39,35 +37,52 @@ func main() {
 		return
 	}
 
+	err := runLifecycle(func(stopCh <-chan struct{}, ready func()) error {
+		return runDaemon(*configFile, *logLevel, stopCh, ready)
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "matfix: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func runDaemon(configFile, logLevel string, stopCh <-chan struct{}, ready func()) error {
 	// # Config
 
-	cfg, err := config.Load(*configFile)
+	cfg, err := config.Load(configFile)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "matfix: load config: %v\n", err)
-		os.Exit(1)
+		return fmt.Errorf("load config: %w", err)
 	}
-	if *logLevel != "" {
-		cfg.Logging.Level = *logLevel
+	if logLevel != "" {
+		cfg.Logging.Level = logLevel
 	}
 	if err := config.Validate(cfg); err != nil {
-		fmt.Fprintf(os.Stderr, "matfix: invalid config: %v\n", err)
-		os.Exit(1)
+		return fmt.Errorf("invalid config: %w", err)
 	}
 
 	// # Observability - set up logging first so all subsequent output is structured
 
-	observability.Setup(cfg.Logging)
+	closeLog, err := observability.Setup(cfg.Logging)
+	if err != nil {
+		return fmt.Errorf("setup logging: %w", err)
+	}
+	defer func() {
+		if err := closeLog(); err != nil {
+			fmt.Fprintf(os.Stderr, "matfix: close log file: %v\n", err)
+		}
+	}()
 
 	// # Persistence
 
 	db, err := persistence.Open(cfg.Database)
 	if err != nil {
 		slog.Error("matfix: open database", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("open database: %w", err)
 	}
 	if err := persistence.Migrate(db.SQL()); err != nil {
 		slog.Error("matfix: run migrations", "error", err)
-		os.Exit(1)
+		_ = db.Close()
+		return fmt.Errorf("run migrations: %w", err)
 	}
 	stores := db.Stores()
 
@@ -82,7 +97,8 @@ func main() {
 	})
 	if err := queueMgr.RecoverOnStartup(ctx); err != nil {
 		slog.Error("matfix: queue crash recovery failed", "error", err)
-		os.Exit(1)
+		_ = db.Close()
+		return fmt.Errorf("queue crash recovery failed: %w", err)
 	}
 
 	// # Event Bus
@@ -94,7 +110,8 @@ func main() {
 	accounts := account.New(*cfg, db, eventBus)
 	if err := accounts.StartAll(ctx); err != nil {
 		slog.Error("matfix: all accounts failed to start", "error", err)
-		os.Exit(1)
+		_ = db.Close()
+		return fmt.Errorf("all accounts failed to start: %w", err)
 	}
 
 	// clientLookup satisfies both worker.ClientLookup and submission.ClientLookup.
@@ -149,11 +166,14 @@ func main() {
 	})
 	if err != nil {
 		slog.Error("matfix: webhook manager initialization failed", "error", err)
-		os.Exit(1)
+		workers.Stop()
+		accounts.StopAll()
+		_ = db.Close()
+		return fmt.Errorf("webhook manager initialization failed: %w", err)
 	}
 	webhookMgr.Start(ctx)
 
-	// # Admin Socket Server
+	// # Admin Socket / Named Pipe Server
 
 	adminSrv := admin.New(admin.Config{
 		SocketPath:  cfg.Admin.SocketPath,
@@ -189,13 +209,11 @@ func main() {
 	}()
 
 	slog.Info("matfix: startup complete")
+	if ready != nil {
+		ready()
+	}
 
-	// # Signal handling
-
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-	sig := <-sigCh
-	slog.Info("matfix: shutting down", "signal", sig.String())
-
+	<-stopCh
 	shutdown(apiSrv, adminSrv, webhookMgr, workers, accounts, db)
+	return nil
 }

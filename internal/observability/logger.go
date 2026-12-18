@@ -2,8 +2,11 @@ package observability
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/ilamparithi-in/matfix/internal/config"
@@ -12,21 +15,37 @@ import (
 // # Logger setup
 
 // Setup configures the default slog logger based on the supplied LoggingConfig.
-// After this call all slog.* calls throughout the process use the configured
-// level, format, and optional redaction handler.
+// When cfg.File is non-empty, logs are appended to that file (creating parent
+// directories as needed) and the returned closer should be called on shutdown.
+// Otherwise logs are written to os.Stderr.
 //
 // Setup is idempotent: calling it again replaces the previous default logger.
-func Setup(cfg config.LoggingConfig) {
+func Setup(cfg config.LoggingConfig) (func() error, error) {
 	level := parseLevel(cfg.Level)
+
+	var out io.Writer = os.Stderr
+	closeFn := func() error { return nil }
+
+	if cfg.File != "" {
+		if err := os.MkdirAll(filepath.Dir(cfg.File), 0750); err != nil {
+			return nil, fmt.Errorf("observability: create log directory: %w", err)
+		}
+		f, err := os.OpenFile(cfg.File, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0640)
+		if err != nil {
+			return nil, fmt.Errorf("observability: open log file %q: %w", cfg.File, err)
+		}
+		out = f
+		closeFn = f.Close
+	}
 
 	var handler slog.Handler
 	opts := &slog.HandlerOptions{Level: level}
 
 	switch cfg.Format {
 	case config.LogFormatJSON:
-		handler = slog.NewJSONHandler(os.Stderr, opts)
+		handler = slog.NewJSONHandler(out, opts)
 	default:
-		handler = slog.NewTextHandler(os.Stderr, opts)
+		handler = slog.NewTextHandler(out, opts)
 	}
 
 	if cfg.Redact {
@@ -34,6 +53,7 @@ func Setup(cfg config.LoggingConfig) {
 	}
 
 	slog.SetDefault(slog.New(handler))
+	return closeFn, nil
 }
 
 // parseLevel converts a lowercase level string to slog.Level.

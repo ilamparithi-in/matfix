@@ -50,7 +50,7 @@ matfix runs as a long-lived daemon. On startup it:
 - Starts the outbound worker pool.
 - Listens on two sockets:
   - **HTTP API** (default `:8080`) - message send, receive, and ask endpoints for application clients.
-  - **Admin UNIX socket** (default `/run/matfix/admin.sock` on Linux, `/tmp/matfix/admin.sock` on macOS) - key management and runtime inspection, accessible only to OS-privileged callers.
+  - **Admin IPC endpoint** (default `/run/matfix/admin.sock` on Linux, `/tmp/matfix/admin.sock` on macOS, `\\.\pipe\matfix-admin` on Windows) - key management and runtime inspection, accessible only to OS-privileged callers.
 
 TLS termination is **not** handled by matfix. Place a reverse proxy (nginx, Caddy, etc.) in front of the HTTP API socket.
 
@@ -80,7 +80,14 @@ Two binaries are placed in `bin/`:
 | Binary | Purpose |
 |---|---|
 | `bin/matfix` | The relay daemon |
-| `bin/matfixctl` | Admin CLI that speaks to the daemon's UNIX socket |
+| `bin/matfixctl` | Admin CLI that speaks to the daemon's UNIX socket or Windows named pipe |
+
+On Windows (without `make`), build natively with:
+
+```powershell
+go build -tags goolm -o bin\matfix.exe .\cmd\matfix
+go build -tags goolm -o bin\matfixctl.exe .\cmd\matfixctl
+```
 
 ### Makefile targets
 
@@ -189,14 +196,16 @@ database:
   # Default: "sqlite"
   driver: sqlite
 
-  # Path to the SQLite database file. Created if it does not exist.
+  # Path to the SQLite database file. Created (along with parent directories)
+  # if it does not exist. Relative paths resolve against the config file directory.
   # Default: "matfix.db"
   path: /var/lib/matfix/matfix.db
 
-# Admin UNIX domain socket
+# Admin IPC endpoint (UNIX domain socket or Windows named pipe)
 admin:
-  # Filesystem path of the UNIX socket.
-  # Default: "/run/matfix/admin.sock" (Linux) or "/tmp/matfix/admin.sock" (macOS)
+  # Filesystem path of the UNIX socket or Windows named pipe.
+  # Default: "/run/matfix/admin.sock" (Linux), "/tmp/matfix/admin.sock" (macOS),
+  #          or '\\.\pipe\matfix-admin' (Windows).
   socket_path: /run/matfix/admin.sock
 
 # Outbound retry policy
@@ -259,6 +268,11 @@ logging:
   # Default: true
   redact: true
 
+  # Optional log file path (relative to config file directory, or absolute).
+  # When empty, logs are written to stderr. Recommended for Windows Services.
+  # Default: ""
+  file: ""
+
 # Observability
 observability:
   # Address for the Prometheus metrics scrape endpoint (/metrics).
@@ -279,6 +293,13 @@ Each variable is checked only when set; unset variables leave the file value (or
 | `MATFIX_SERVER_BIND_ADDR` | `server.bind_addr` |
 | `MATFIX_DATABASE_DRIVER` | `database.driver` |
 | `MATFIX_DATABASE_PATH` | `database.path` |
+| `MATFIX_ADMIN_SOCKET_PATH` | `admin.socket_path` |
+| `MATFIX_LOGGING_LEVEL` | `logging.level` |
+| `MATFIX_LOGGING_FORMAT` | `logging.format` |
+| `MATFIX_LOGGING_FILE` | `logging.file` |
+| `MATFIX_OBSERVABILITY_METRICS_BIND` | `observability.metrics_bind` |
+| `MATFIX_OBSERVABILITY_HEALTH_PATH` | `observability.health_path` |
+| `MATFIX_WEBHOOKS_FILE` | `webhooks.file` |
 
 ---
 
@@ -336,6 +357,31 @@ WantedBy=multi-user.target
 ```
 
 The `RuntimeDirectory=matfix` directive creates `/run/matfix/` automatically, which is the default parent directory for the admin socket.
+
+### Windows Service
+
+`matfix.exe` supports the Windows Service Control Manager (SCM) natively. Store configuration, database, and logs under `C:\ProgramData\matfix\` and set `logging.file` (services have no attached console):
+
+```yaml
+database:
+  path: C:\ProgramData\matfix\matfix.db
+admin:
+  socket_path: \\.\pipe\matfix-admin
+logging:
+  file: C:\ProgramData\matfix\matfix.log
+```
+
+Register and start the service from an elevated PowerShell prompt:
+
+```powershell
+New-Service -Name "matfix" `
+  -BinaryPathName '"C:\Program Files\matfix\matfix.exe" --config "C:\ProgramData\matfix\config.yaml"' `
+  -DisplayName "matfix Matrix Relay" `
+  -StartupType Automatic
+Start-Service -Name "matfix"
+```
+
+(Or with `sc.exe create matfix binPath= "\"C:\Program Files\matfix\matfix.exe\" --config \"C:\ProgramData\matfix\config.yaml\"" start= auto`.)
 
 ---
 
@@ -643,11 +689,11 @@ Prometheus scrape endpoint. Returns metrics in the standard text exposition form
 
 ## 7. Admin Socket Routes
 
-The admin server binds to a UNIX domain socket (default `/run/matfix/admin.sock`). Access control is entirely OS-level: only users with read/write permission on the socket file can connect. There is no application-layer authentication.
+The admin server binds to a UNIX domain socket (default `/run/matfix/admin.sock` on Linux, `/tmp/matfix/admin.sock` on macOS) or a Windows named pipe (default `\\.\pipe\matfix-admin`). Access control is entirely OS-level: on Unix, only users with read/write permission on the socket file can connect; on Windows, a protected SDDL DACL grants access to `SYSTEM`, `Administrators`, and the user running `matfix`. There is no application-layer authentication.
 
 All request and response bodies are JSON with the same error format as the HTTP API.
 
-Use `curl --unix-socket` or `matfixctl` to interact with the socket.
+Use `matfixctl` (or `curl --unix-socket` on Unix) to interact with the admin server.
 
 ```sh
 curl --unix-socket /run/matfix/admin.sock http://localhost/keys
@@ -766,7 +812,7 @@ Return active subscription counts. Same response shape as [GET /v1/admin/subscri
 
 ## 8. matfixctl CLI
 
-`matfixctl` communicates with the daemon over the admin UNIX socket. It is the recommended way to manage API keys and inspect runtime state.
+`matfixctl` communicates with the daemon over the admin UNIX socket or Windows named pipe. It is the recommended way to manage API keys and inspect runtime state.
 
 ```sh
 matfixctl [--socket <path>] <command>
@@ -774,7 +820,7 @@ matfixctl [--socket <path>] <command>
 
 | Global flag | Default | Description |
 |---|---|---|
-| `--socket` | `/run/matfix/admin.sock` (Linux) / `/tmp/matfix/admin.sock` (macOS) | Path to the admin socket |
+| `--socket` | `/run/matfix/admin.sock` (Linux) / `/tmp/matfix/admin.sock` (macOS) / `\\.\pipe\matfix-admin` (Windows) | Path to the admin socket or named pipe |
 
 ### Keys
 
@@ -1349,15 +1395,16 @@ Possible causes:
 
 The `undecryptable_handling: log` setting means events whose body cannot be decrypted will still appear in `receive` responses - check for a non-empty `event_id` but empty `body`.
 
-### Admin socket connection refused
+### Admin socket / named pipe connection refused
 
 - Check that the daemon is running.
-- Verify the socket path with `matfixctl --socket /path/to/admin.sock accounts`.
-- Check filesystem permissions on the socket file:
+- Verify the socket or pipe path with `matfixctl --socket /path/to/admin.sock accounts` (or `matfixctl.exe --socket \\.\pipe\matfix-admin accounts` on Windows).
+- On Linux/macOS, check filesystem permissions on the socket file:
   ```sh
   ls -la /run/matfix/admin.sock
   ```
   The calling user must have read and write permission.
+- On Windows, ensure you are running `matfixctl.exe` from an elevated Administrator prompt or as the same user account running `matfix.exe` (access is restricted by SDDL ACL to `SYSTEM`, `Administrators`, and the daemon's user SID). If the Windows Service fails to start, check `logging.file` or Windows Event Viewer (Application log, source `matfix`).
 
 ### Metrics endpoint is not available
 

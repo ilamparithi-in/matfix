@@ -4,6 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/ilamparithi-in/matfix/internal/config"
 	_ "modernc.org/sqlite"
@@ -17,6 +20,12 @@ type DB struct {
 // Open opens (or creates) a SQLite database at the path specified in cfg.
 // The caller must call Close when done.
 func Open(cfg config.DatabaseConfig) (*DB, error) {
+	if cfg.Path != "" && cfg.Path != ":memory:" && !strings.HasPrefix(cfg.Path, "file:") {
+		if err := os.MkdirAll(filepath.Dir(cfg.Path), 0750); err != nil {
+			return nil, fmt.Errorf("persistence: create database directory: %w", err)
+		}
+	}
+
 	db, err := sql.Open("sqlite", cfg.Path)
 	if err != nil {
 		return nil, fmt.Errorf("persistence: open sqlite: %w", err)

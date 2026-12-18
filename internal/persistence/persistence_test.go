@@ -3,9 +3,11 @@ package persistence_test
 import (
 	"context"
 	"database/sql"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/ilamparithi-in/matfix/internal/config"
 	"github.com/ilamparithi-in/matfix/internal/persistence"
 	_ "modernc.org/sqlite"
 )
@@ -552,5 +554,26 @@ func TestWebhookStore_Lifecycle(t *testing.T) {
 	}
 	if got != nil {
 		t.Fatalf("expected nil after delete, got %+v", got)
+	}
+}
+
+func TestOpen_CreatesParentDirAndWAL(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "nested", "data", "matfix.db")
+	db, err := persistence.Open(config.DatabaseConfig{Driver: "sqlite", Path: dbPath})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer db.Close()
+
+	if err := persistence.Migrate(db.SQL()); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+
+	var mode string
+	if err := db.SQL().QueryRow(`PRAGMA journal_mode`).Scan(&mode); err != nil {
+		t.Fatalf("PRAGMA journal_mode: %v", err)
+	}
+	if mode != "wal" {
+		t.Errorf("journal_mode = %q, want wal", mode)
 	}
 }

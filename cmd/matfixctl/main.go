@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ilamparithi-in/matfix/internal/admin"
 	"github.com/ilamparithi-in/matfix/internal/config"
 	"github.com/ilamparithi-in/matfix/internal/correlation"
 	"github.com/ilamparithi-in/matfix/internal/version"
@@ -27,20 +28,21 @@ var socketPath string
 
 // # HTTP client
 
-// newClient returns an http.Client whose transport dials the admin UNIX socket.
-// The request URL host is ignored; all connections go to socketPath.
+// newClient returns an http.Client whose transport dials the admin UNIX socket
+// or Windows named pipe. The request URL host is ignored; all connections go
+// to socketPath.
 func newClient() *http.Client {
 	return &http.Client{
 		Transport: &http.Transport{
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				return (&net.Dialer{}).DialContext(ctx, "unix", socketPath)
+				return admin.DialContext(ctx, socketPath)
 			},
 		},
 		Timeout: 30 * time.Second,
 	}
 }
 
-// adminBase is the fake base URL used for UNIX socket HTTP requests.
+// adminBase is the fake base URL used for local admin IPC HTTP requests.
 // The host value is arbitrary; the transport ignores it.
 const adminBase = "http://matfix-admin"
 
@@ -172,14 +174,14 @@ func main() {
 	root := &cobra.Command{
 		Use:           "matfixctl",
 		Short:         "Admin CLI for the matfix relay daemon",
-		Long:          "matfixctl communicates with the matfix daemon over a UNIX domain socket.",
+		Long:          "matfixctl communicates with the matfix daemon over a UNIX domain socket or Windows named pipe.",
 		Version:       version.Full(),
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
 	root.SetVersionTemplate("{{.Name}} {{.Version}}\n")
 	root.PersistentFlags().StringVar(&socketPath, "socket", config.DefaultSocketPath(),
-		"path to the matfix admin UNIX socket")
+		"path to the matfix admin UNIX socket or Windows named pipe")
 
 	root.AddCommand(keysCmd(), accountsCmd(), queueCmd(), subscriptionsCmd(), webhooksCmd())
 

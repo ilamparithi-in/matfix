@@ -2,12 +2,8 @@ package admin
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
-	"net"
 	"net/http"
-	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -23,7 +19,8 @@ import (
 
 // Config holds the construction parameters for the admin Server.
 type Config struct {
-	// SocketPath is the UNIX domain socket path (e.g. /run/matfix/admin.sock).
+	// SocketPath is the UNIX domain socket path (e.g. /run/matfix/admin.sock)
+	// or Windows named pipe path (e.g. \\.\pipe\matfix-admin).
 	SocketPath string
 
 	// Accounts is the account lifecycle manager.
@@ -50,8 +47,8 @@ type Config struct {
 
 // # Server
 
-// Server is the admin HTTP server bound to a UNIX domain socket.
-// Access control is delegated entirely to OS-level socket file permissions;
+// Server is the admin HTTP server bound to a UNIX domain socket or Windows named pipe.
+// Access control is delegated entirely to OS-level permissions/ACLs;
 // there is no application-layer authentication on this server.
 type Server struct {
 	httpServer *http.Server
@@ -102,27 +99,16 @@ func New(cfg Config) *Server {
 	}
 }
 
-// Start removes any leftover socket file, binds the UNIX socket, and begins
-// accepting connections. It blocks until the server is stopped or encounters a
-// fatal error (not http.ErrServerClosed).
+// Start binds the admin listener (UNIX socket or Windows named pipe) with
+// restricted OS-level permissions and begins accepting connections. It blocks
+// until the server is stopped or encounters a fatal error (not http.ErrServerClosed).
 func (s *Server) Start() error {
-	if err := os.MkdirAll(filepath.Dir(s.socketPath), 0750); err != nil {
-		return fmt.Errorf("admin: create socket directory: %w", err)
-	}
-
-	// Remove a stale socket from a previous run so net.Listen does not fail.
-	_ = os.Remove(s.socketPath)
-
-	l, err := net.Listen("unix", s.socketPath)
+	l, err := listen(s.socketPath)
 	if err != nil {
-		return fmt.Errorf("admin: listen on %s: %w", s.socketPath, err)
-	}
-	if err := restrictSocketPermissions(s.socketPath); err != nil {
-		_ = l.Close()
-		return fmt.Errorf("admin: set socket permissions on %s: %w", s.socketPath, err)
+		return err
 	}
 
-	slog.Info("admin: socket server starting", "path", s.socketPath)
+	slog.Info("admin: server starting", "addr", s.socketPath)
 	if err := s.httpServer.Serve(l); err != nil && err != http.ErrServerClosed {
 		return err
 	}

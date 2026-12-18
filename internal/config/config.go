@@ -69,6 +69,9 @@ type LoggingConfig struct {
 	Level  string    `yaml:"level"`
 	Format LogFormat `yaml:"format"`
 	Redact bool      `yaml:"redact"`
+	// File optionally redirects structured logs to a file instead of stderr.
+	// Useful when running without an attached console (e.g. as a Windows Service).
+	File string `yaml:"file"`
 }
 
 // ObservabilityConfig controls metrics and health endpoints.

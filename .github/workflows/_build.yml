@@ -126,10 +126,31 @@ jobs:
       - name: Test
         run: go test -v -tags goolm ./...
 
+  verify-windows:
+    name: Verify (Windows)
+    if: inputs.run_full_matrix
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Vet
+        run: go vet -v -tags goolm ./...
+
+      - name: Test
+        run: go test -v -tags goolm ./...
+
   build:
     name: Build (${{ matrix.goos }}/${{ matrix.goarch }})
     if: inputs.run_full_matrix
-    needs: [verify-linux, verify-macos, meta]
+    needs: [verify-linux, verify-macos, verify-windows, meta]
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
